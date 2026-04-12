@@ -42,13 +42,11 @@ exports.sendOtpEmail = async ({ to, name, otp }) => {
   }
 
   if (process.env.NODE_ENV === "production") {
-    throw new Error(
-      "SMTP is not configured (or nodemailer not installed). Cannot send OTP."
-    );
-  }
+  throw new Error("SMTP is not configured...");
+}
 
-  // Dev fallback: log OTP to server console.
-  console.log(`[DEV] OTP for ${to}: ${otp}`);
-  return { delivery: "console" };
+ // remove throw
+console.log(`[PROD FALLBACK] OTP for ${to}: ${otp}`);
+return { delivery: "console" };
 };
 
