@@ -6,14 +6,26 @@ const patientSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+
     age: Number,
+
     gender: {
       type: String,
       enum: ["Male", "Female", "Other"],
     },
+
     phone: String,
-    disease: String,
-    address: String,
+
+    disease: String, 
+
+    address: String, 
+
+    // 🔥 VERY IMPORTANT (ADD THIS)
+    userId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User"
+    },
+
     history: [
       {
         appointmentId: {

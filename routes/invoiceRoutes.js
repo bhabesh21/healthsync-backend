@@ -1,15 +1,15 @@
 const express = require("express");
 const router = express.Router();
 const {
-  createInvoice,
   getInvoices,
   getInvoiceById,
   updateInvoice,
   updatePaymentStatus,
   deleteInvoice,
 } = require("../controllers/invoiceController");
+const { createInvoiceAdmin } = require("../controllers/adminInvoiceController");
 
-router.post("/createInvoice", createInvoice);
+router.post("/createInvoice", createInvoiceAdmin);
 router.get("/get-allinvoices", getInvoices);
 router.get("/:id", getInvoiceById);
 router.put("/update/:id", updateInvoice);

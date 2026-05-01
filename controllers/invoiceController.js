@@ -1,15 +1,16 @@
 const Invoice = require("../models/Invoice");
-const Appointment = require("../models/Appointment");
-const Doctor = require("../models/Doctor");
-const Patient = require("../models/Patient");
+const {
+  loadAppointmentForInvoice,
+  populateInvoice,
+  syncAppointmentInvoiceLink,
+  validateItems,
+} = require("./invoiceShared");
 
 exports.getInvoices = async (req, res) => {
   try {
-    const invoices = await Invoice.find()
-      .populate("patientId", "name age gender phone")
-      .populate("doctorId", "name specialization fees")
-      .populate("appointmentId", "appointmentDate status")
-      .sort({ createdAt: -1 });
+    const invoices = await populateInvoice(
+      Invoice.find().sort({ createdAt: -1 })
+    );
     res.json(invoices);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -18,75 +19,9 @@ exports.getInvoices = async (req, res) => {
 
 exports.getInvoiceById = async (req, res) => {
   try {
-    const invoice = await Invoice.findById(req.params.id)
-      .populate("patientId", "name age gender phone")
-      .populate("doctorId", "name specialization fees")
-      .populate("appointmentId", "appointmentDate status");
+    const invoice = await populateInvoice(Invoice.findById(req.params.id));
     if (!invoice) return res.status(404).json({ message: "Not found" });
     res.json(invoice);
-  } catch (error) {
-    res.status(500).json({ message: error.message });
-  }
-};
-
-exports.createInvoice = async (req, res) => {
-  try {
-    const body = req.body || {};
-    if (body.paymentStatus && !body.status) body.status = body.paymentStatus;
-    if (!body.appointmentId) {
-      return res.status(400).json({ message: "appointmentId is required" });
-    }
-    if (!Array.isArray(body.items) || body.items.length === 0) {
-      return res.status(400).json({ message: "At least one item is required" });
-    }
-    for (const it of body.items) {
-      if (!it.description || String(it.description).trim() === "") {
-        return res.status(400).json({ message: "Item description is required" });
-      }
-      if (Number(it.qty || 0) <= 0) {
-        return res.status(400).json({ message: "Item qty must be >= 1" });
-      }
-      if (Number(it.price || 0) < 0) {
-        return res.status(400).json({ message: "Item price must be >= 0" });
-      }
-    }
-
-    let patientName = body.patientName;
-    let doctorName = body.doctorName;
-    let patientId = body.patientId;
-    let doctorId = body.doctorId;
-
-    if (body.appointmentId) {
-      const appt = await Appointment.findById(body.appointmentId);
-      if (appt) {
-        patientName = patientName || appt.patientName;
-        doctorName = doctorName || appt.doctorName;
-        patientId = patientId || appt.patientId;
-        doctorId = doctorId || appt.doctorId;
-      }
-    }
-
-    if (patientId && !patientName) {
-      const p = await Patient.findById(patientId);
-      patientName = p?.name;
-    }
-    if (doctorId && !doctorName) {
-      const d = await Doctor.findById(doctorId);
-      doctorName = d?.name;
-    }
-
-    const invoice = await Invoice.create({
-      ...body,
-      patientId,
-      doctorId,
-      patientName,
-      doctorName,
-    });
-    const populated = await Invoice.findById(invoice._id)
-      .populate("patientId", "name age gender phone")
-      .populate("doctorId", "name specialization fees")
-      .populate("appointmentId", "appointmentDate status");
-    res.status(201).json(populated);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -96,34 +31,76 @@ exports.updateInvoice = async (req, res) => {
   try {
     const body = req.body || {};
     if (body.paymentStatus && !body.status) body.status = body.paymentStatus;
-    if (body.items !== undefined) {
-      if (!Array.isArray(body.items) || body.items.length === 0) {
-        return res
-          .status(400)
-          .json({ message: "At least one item is required" });
+
+    const itemsError =
+      body.items !== undefined ? validateItems(body.items) : null;
+    if (itemsError) {
+      return res.status(400).json({ message: itemsError });
+    }
+
+    const invoice = await Invoice.findById(req.params.id);
+    if (!invoice) return res.status(404).json({ message: "Not found" });
+
+    const previousAppointmentId = invoice.appointmentId
+      ? String(invoice.appointmentId)
+      : "";
+
+    let nextAppointment = null;
+    if (body.appointmentId) {
+      nextAppointment = await loadAppointmentForInvoice(body.appointmentId);
+      if (!nextAppointment) {
+        return res.status(404).json({ message: "Appointment not found" });
       }
-      for (const it of body.items) {
-        if (!it.description || String(it.description).trim() === "") {
-          return res
-            .status(400)
-            .json({ message: "Item description is required" });
-        }
-        if (Number(it.qty || 0) <= 0) {
-          return res.status(400).json({ message: "Item qty must be >= 1" });
-        }
-        if (Number(it.price || 0) < 0) {
-          return res.status(400).json({ message: "Item price must be >= 0" });
-        }
+
+      if (
+        nextAppointment.invoiceId &&
+        String(nextAppointment.invoiceId) !== String(invoice._id)
+      ) {
+        return res.status(409).json({
+          message: "This appointment already has an invoice",
+        });
       }
     }
-    const invoice = await Invoice.findByIdAndUpdate(req.params.id, body, {
-      new: true,
-      runValidators: true,
-    })
-      .populate("patientId", "name age gender phone")
-      .populate("doctorId", "name specialization fees")
-      .populate("appointmentId", "appointmentDate status");
-    res.json(invoice);
+
+    Object.assign(invoice, body);
+
+    if (nextAppointment) {
+      invoice.appointmentId = nextAppointment._id;
+
+      if (body.patientId === undefined || body.patientId === "") {
+        invoice.patientId =
+          nextAppointment.patient?._id || nextAppointment.patient || invoice.patientId;
+      }
+      if (body.doctorId === undefined || body.doctorId === "") {
+        invoice.doctorId =
+          nextAppointment.doctor?._id || nextAppointment.doctor || invoice.doctorId;
+      }
+      if (body.patientName === undefined || body.patientName === "") {
+        invoice.patientName =
+          nextAppointment.patient?.name || invoice.patientName;
+      }
+      if (body.doctorName === undefined || body.doctorName === "") {
+        invoice.doctorName =
+          nextAppointment.doctor?.name || invoice.doctorName;
+      }
+    }
+
+    await invoice.save();
+
+    const nextAppointmentId = invoice.appointmentId
+      ? String(invoice.appointmentId)
+      : "";
+
+    if (previousAppointmentId && previousAppointmentId !== nextAppointmentId) {
+      await syncAppointmentInvoiceLink(previousAppointmentId, null);
+    }
+
+    if (nextAppointmentId) {
+      await syncAppointmentInvoiceLink(nextAppointmentId, invoice._id);
+    }
+
+    const populated = await populateInvoice(Invoice.findById(invoice._id));
+    res.json(populated);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }
@@ -135,7 +112,7 @@ exports.updatePaymentStatus = async (req, res) => {
 
     const patch = {};
     if (paidAmount !== undefined) patch.paidAmount = paidAmount;
-    if (status) patch.status = status; // will be normalized by schema pre-validate on save
+    if (status) patch.status = status;
 
     const invoice = await Invoice.findById(req.params.id);
     if (!invoice) return res.status(404).json({ message: "Not found" });
@@ -143,10 +120,7 @@ exports.updatePaymentStatus = async (req, res) => {
     Object.assign(invoice, patch);
     await invoice.save();
 
-    const populated = await Invoice.findById(invoice._id)
-      .populate("patientId", "name age gender phone")
-      .populate("doctorId", "name specialization fees")
-      .populate("appointmentId", "appointmentDate status");
+    const populated = await populateInvoice(Invoice.findById(invoice._id));
     res.json(populated);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -155,7 +129,14 @@ exports.updatePaymentStatus = async (req, res) => {
 
 exports.deleteInvoice = async (req, res) => {
   try {
-    await Invoice.findByIdAndDelete(req.params.id);
+    const invoice = await Invoice.findById(req.params.id);
+    if (!invoice) return res.status(404).json({ message: "Not found" });
+
+    if (invoice.appointmentId) {
+      await syncAppointmentInvoiceLink(invoice.appointmentId, null);
+    }
+
+    await invoice.deleteOne();
     res.json({ message: "Invoice deleted" });
   } catch (error) {
     res.status(500).json({ message: error.message });

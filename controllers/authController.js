@@ -6,27 +6,28 @@ const { sendOtpEmail } = require("../config/mailer");
 
 const normalizeEmail = (value) => String(value || "").trim().toLowerCase();
 
-const signToken = (userId) => {
+const signToken = (userId, role) => {
   const secret = process.env.JWT_SECRET;
   if (!secret) throw new Error("JWT_SECRET is not set");
-  return jwt.sign({ id: userId }, secret, { expiresIn: "7d" });
-};
+  return jwt.sign({ id: userId, role }, secret, { expiresIn: "7d" });
+};           
 
 const publicUser = (u) => ({
   id: String(u._id),
   name: u.name,
   email: u.email,
+  role: u.role,
   isVerified: Boolean(u.isVerified),
-});
+});                                       
 
 const generateOtp = () =>
-  String(Math.floor(100000 + Math.random() * 900000));
-
+  String(Math.floor(100000 + Math.random() * 900000)); 
+ 
 /* ================= REGISTER ================= */
-exports.register = async (req, res) => {
-  try {
+exports.register = async (req, res) => { 
+  try {      
     const { name, email, password, confirmPassword } = req.body || {};
-
+           
     const trimmedName = String(name || "").trim();
     const normalizedEmail = normalizeEmail(email);
     const pwd = String(password || "");
@@ -36,11 +37,11 @@ exports.register = async (req, res) => {
       return res.status(400).json({ status: "error", message: "Name is required" });
     }
     if (!normalizedEmail) {
-      return res.status(400).json({ status: "error", message: "Email is required" });
+      return res.status(400).json({ status: "error", message: "Email is required" });   
     }
     if (!pwd) {
-      return res.status(400).json({ status: "error", message: "Password is required" });
-    }
+      return res.status(400).json({ status: "error", message: "Password is required" });     
+    } 
     if (pwd.length < 6) {
       return res.status(400).json({
         status: "error",
@@ -56,11 +57,19 @@ exports.register = async (req, res) => {
 
     const existing = await User.findOne({ email: normalizedEmail });
 
-    if (existing && existing.isVerified) {
-      return res.status(409).json({
-        status: "error",
-        message: "Email already exists",
-      });
+    // ✅ UPDATED LOGIC (IMPORTANT)
+    if (existing) {
+      if (existing.isVerified) {
+        return res.status(409).json({
+          status: "error",
+          message: "User already registered. Please login",
+        });
+      } else {
+        return res.status(400).json({
+          status: "error",
+          message: "User already registered. Please verify OTP",
+        });
+      }
     }
 
     const passwordHash = await bcrypt.hash(pwd, 10);
@@ -68,31 +77,18 @@ exports.register = async (req, res) => {
     const otpHash = await bcrypt.hash(otp, 10);
     const otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
-    let user;
+    const user = await User.create({
+      name: trimmedName,
+      email: normalizedEmail,
+      passwordHash,
+      isVerified: false,
+      otpHash,
+      otpExpiresAt,
+    });
 
-    if (existing) {
-      existing.name = trimmedName;
-      existing.passwordHash = passwordHash;
-      existing.isVerified = false;
-      existing.otpHash = otpHash;
-      existing.otpExpiresAt = otpExpiresAt;
-      user = await existing.save();
-    } else {
-      user = await User.create({
-        name: trimmedName,
-        email: normalizedEmail,
-        passwordHash,
-        isVerified: false,
-        otpHash,
-        otpExpiresAt,
-      });
-    }
-
-    // ✅ SAFE EMAIL (no crash)
-    let delivery = { delivery: "console" };
-
+    // email (console only)
     try {
-      delivery = await sendOtpEmail({
+      await sendOtpEmail({
         to: user.email,
         name: user.name,
         otp,
@@ -101,15 +97,12 @@ exports.register = async (req, res) => {
       console.error("Email error:", err.message);
     }
 
-    // ✅ Always send OTP in response
+    // ✅ FINAL RESPONSE
     res.status(201).json({
       status: "success",
-      data: {
-        email: user.email,
-        delivery,
-        otp,
-      },
+      message: "Registration successful. Please verify OTP",
     });
+
   } catch (error) {
     if (error?.code === 11000) {
       return res.status(409).json({
@@ -127,8 +120,8 @@ exports.register = async (req, res) => {
 };
 
 /* ================= LOGIN ================= */
-exports.login = async (req, res) => {
-  try {
+exports.login = async (req, res) => { 
+  try {       
     const { email, password } = req.body || {};
     const normalizedEmail = normalizeEmail(email);
     const pwd = String(password || "");
@@ -149,7 +142,7 @@ exports.login = async (req, res) => {
       });
     }
 
-    if (!user.isVerified) {
+    if (user.role === "patient" && !user.isVerified) {
       return res.status(403).json({
         status: "error",
         message: "Please verify OTP before logging in",
@@ -165,10 +158,11 @@ exports.login = async (req, res) => {
       });
     }
 
-    const token = signToken(user._id);
+    const token = signToken(user._id, user.role);
 
     res.json({
       status: "success",
+      message: "Login successful",
       data: {
         token,
         user: publicUser(user),
@@ -209,7 +203,7 @@ exports.verifyOtp = async (req, res) => {
     if (user.isVerified) {
       return res.json({
         status: "success",
-        data: { verified: true },
+        message: "Already verified. Please login",
       });
     }
 
@@ -244,7 +238,7 @@ exports.verifyOtp = async (req, res) => {
 
     res.json({
       status: "success",
-      data: { verified: true },
+      message: "OTP verified successfully. Please login",
     });
   } catch (error) {
     console.error("verifyOtp failed", error);
@@ -280,7 +274,7 @@ exports.resendOtp = async (req, res) => {
     if (user.isVerified) {
       return res.json({
         status: "success",
-        data: { verified: true },
+        message: "Already verified. Please login",
       });
     }
 
@@ -291,11 +285,8 @@ exports.resendOtp = async (req, res) => {
 
     await user.save();
 
-    // ✅ SAFE EMAIL
-    let delivery = { delivery: "console" };
-
     try {
-      delivery = await sendOtpEmail({
+      await sendOtpEmail({
         to: user.email,
         name: user.name,
         otp,
@@ -306,11 +297,7 @@ exports.resendOtp = async (req, res) => {
 
     res.json({
       status: "success",
-      data: {
-        email: user.email,
-        delivery,
-        otp,
-      },
+      message: "OTP sent successfully",
     });
   } catch (error) {
     console.error("resendOtp failed", error);
