@@ -11,25 +11,25 @@ const createAdmin = async () => {
     const existing = await User.findOne({ email: "admin@example.com" });
 
     if (existing) {
-      console.log("Admin already exists");
-      process.exit();
+      console.log("Admin  already exists");
+      process.exit();    
     }
-
-    const hash = await bcrypt.hash("admin_password", 10);
+        
+    const hash = await bcrypt.hash("12345678", 10);
     
     await User.create({
-      name: "Admin",
-      email: "admin@example.com",
-      passwordHash: hash,
-      role: "admin",
-      isVerified: true,
+      name: "Admin",             
+      email: "admin@example.com",  
+      passwordHash: hash,                  
+      role: "admin",               
+      isVerified: true,               
     });
 
-    console.log("Admin created successfully (auto-verified)");
-    process.exit();
+    console.log("Admin created successfully (auto-verified)"); 
+    process.exit();                                                 
   } catch (err) {
     console.error("❌ Error:", err.message);
-    process.exit(1);
+    process.exit(1); 
   }
 };
 

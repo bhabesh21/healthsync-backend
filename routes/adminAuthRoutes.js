@@ -74,4 +74,50 @@ router.post("/login", async (req, res) => {
   }
 });
 
+// Bootstrap endpoint for creating the first admin account.
+// Keep this route if you need it in production, but consider locking it down
+// or removing it once the admin account has been created.
+router.post("/create-admin", async (req, res) => {
+  try {
+    const { email, password, name } = req.body || {};
+
+    if (!email || !password) {
+      return res.status(400).json({
+        status: "error",
+        message: "Email and password required",
+      });
+    }
+
+    const normalizedEmail = normalizeEmail(email);
+    const existing = await User.findOne({ email: normalizedEmail });
+
+    if (existing) {
+      return res.status(409).json({
+        status: "error",
+        message: "Admin already exists",
+      });
+    }
+
+    const hash = await bcrypt.hash(String(password), 10);
+    const admin = await User.create({
+      name: name || "Admin",
+      email: normalizedEmail,
+      passwordHash: hash,
+      role: "admin",
+      isVerified: true,
+    });
+
+    res.json({
+      status: "success",
+      message: "Admin created",
+      data: { id: admin._id, email: admin.email },
+    });
+  } catch (err) {
+    res.status(500).json({
+      status: "error",
+      message: err.message,
+    });
+  }
+});
+
 module.exports = router;
